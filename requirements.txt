@@ -1,0 +1,2 @@
+quart==0.20.0
+hypercorn==0.17.3

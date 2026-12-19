@@ -1,0 +1,361 @@
+"use strict";
+const SIDES = { caesar: "Caesar's family", sarah: "Sarah's family", both: "Both of us" };
+const STATUS = { idea: "Idea", bought: "Bought", wrapped: "Wrapped", given: "Given" };
+const BASE_OCC = ["Christmas", "Birthday", "Mother's Day", "Father's Day", "Valentine's Day", "Anniversary", "Graduation", "Other"];
+const THIS_YEAR = new Date().getFullYear();
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const money = (n) => n == null || n === "" ? "" : Number(n).toLocaleString("en-US", { style: "currency", currency: "USD" });
+const fmtDate = (d) => { if (!d) return ""; const [y, m, dd] = d.split("-").map(Number); return new Date(y, m - 1, dd).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); };
+const fmtBday = (d) => { if (!d) return ""; const [y, m, dd] = d.split("-").map(Number); return new Date(y || 2000, m - 1, dd).toLocaleDateString("en-US", { month: "short", day: "numeric" }); };
+const isUrl = (s) => /^https?:\/\//i.test(s || "");
+
+let state = { people: [], occasions: [] };
+
+async function api(path, opts = {}) {
+  const res = await fetch("/api" + path, {
+    method: opts.method || "GET",
+    headers: opts.body ? { "Content-Type": "application/json" } : {},
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    credentials: "same-origin",
+  });
+  if (res.status === 401 && path !== "/login") { showLogin(); throw new Error("login"); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Something went wrong");
+  return data;
+}
+
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 1800);
+}
+
+/* ---------- routing ---------- */
+function params() { return new URLSearchParams(location.search); }
+function go(q, replace) {
+  const url = "?" + new URLSearchParams(q).toString();
+  (replace ? history.replaceState : history.pushState).call(history, null, "", url);
+  render();
+}
+window.addEventListener("popstate", render);
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[href^='?']");
+  if (a && !e.metaKey && !e.ctrlKey) { e.preventDefault(); history.pushState(null, "", a.getAttribute("href")); render(); }
+});
+
+async function render() {
+  const p = params();
+  const tab = p.get("person") ? "people" : (p.get("tab") || "year");
+  document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === tab));
+  try {
+    if (p.get("person")) await renderPerson(Number(p.get("person")));
+    else if (tab === "people") await renderPeople();
+    else await renderYear(Number(p.get("y")) || THIS_YEAR, p.get("occ") ?? "Christmas", p.get("show") || "all");
+  } catch (e) { if (e.message !== "login") $("#view").innerHTML = `<div class="empty"><h3>Could not load</h3><p>${esc(e.message)}</p></div>`; }
+}
+
+function occOptions(extra = []) {
+  return [...new Set([...BASE_OCC, ...state.occasions, ...extra].filter(Boolean))];
+}
+
+/* ---------- year view ---------- */
+async function renderYear(year, occ, show) {
+  const data = await api("/year/" + year);
+  state.occasions = data.occasions;
+  const people = data.people;
+  const matchOcc = (g) => !occ || g.occasion === occ;
+  const gifts = data.gifts.filter(matchOcc);
+  const skipped = new Set(data.skips.filter((s) => !occ || s.occasion === occ).map((s) => s.person_id));
+  const byPerson = {};
+  gifts.forEach((g) => (byPerson[g.person_id] ||= []).push(g));
+
+  const statusOf = (p) => {
+    const gs = byPerson[p.id] || [];
+    if (gs.some((g) => g.status !== "idea")) return "covered";
+    if (skipped.has(p.id)) return "skip";
+    return gs.length ? "idea" : "need";
+  };
+  const listed = people.filter((p) => p.active || (byPerson[p.id] || []).length);
+  const counted = listed.filter((p) => statusOf(p) !== "skip");
+  const covered = counted.filter((p) => statusOf(p) === "covered").length;
+  const spent = gifts.filter((g) => g.status !== "idea").reduce((s, g) => s + (g.price || 0), 0);
+  const pct = counted.length ? Math.round((covered / counted.length) * 100) : 0;
+  const yearsWithData = data.years;
+
+  const q = (o) => "?" + new URLSearchParams({ tab: "year", y: year, occ, show, ...o }).toString();
+  const occSel = `<select class="select" id="occSel" aria-label="Occasion">
+      <option value="">All occasions</option>
+      ${occOptions(occ ? [occ] : []).map((o) => `<option ${o === occ ? "selected" : ""}>${esc(o)}</option>`).join("")}
+    </select>`;
+  const showSel = `<select class="select" id="showSel" aria-label="Show">
+      <option value="all" ${show === "all" ? "selected" : ""}>Everyone</option>
+      <option value="need" ${show === "need" ? "selected" : ""}>Still need a gift</option>
+    </select>`;
+
+  let html = `
+  <h1 class="sr-only">Gifts for ${year}</h1>
+  <div class="page-head year-head">
+    <div class="year-switch">
+      <a class="icon-btn" href="${q({ y: year - 1 })}" aria-label="Previous year" style="display:grid;place-items:center;text-decoration:none">&#8249;</a>
+      <div class="year">${year}</div>
+      <a class="icon-btn" href="${q({ y: year + 1 })}" aria-label="Next year" style="display:grid;place-items:center;text-decoration:none">&#8250;</a>
+    </div>
+    ${year !== THIS_YEAR ? `<a class="btn ghost sm" href="${q({ y: THIS_YEAR })}">Back to ${THIS_YEAR}</a>` : ""}
+    <div class="actions filters">${occSel}${showSel}</div>
+    <button class="btn primary add-top" id="addGiftTop" type="button">+ Add gift</button>
+  </div>
+  <div class="stats">
+    <div class="stat"><div class="k">Covered</div><div class="v">${covered} <span style="font-size:15px;color:var(--muted);font-weight:600">of ${counted.length}</span></div><div class="progress"><span style="width:${pct}%"></span></div></div>
+    <div class="stat"><div class="k">Still need</div><div class="v" style="color:${counted.length - covered ? "var(--red)" : "inherit"}">${counted.length - covered}</div></div>
+    <div class="stat"><div class="k">Gifts${occ ? " (" + esc(occ) + ")" : ""}</div><div class="v">${gifts.filter((g) => g.status !== "idea").length}</div></div>
+    <div class="stat"><div class="k">Spent</div><div class="v">${money(spent) || "$0.00"}</div></div>
+  </div>`;
+
+  if (!state.people.length && !people.length) {
+    html += emptyPeople();
+  } else {
+    for (const side of ["caesar", "sarah", "both"]) {
+      let rows = listed.filter((p) => p.side === side);
+      if (!rows.length) continue;
+      if (show === "need") rows = rows.filter((p) => ["need", "idea"].includes(statusOf(p)));
+      const sideCovered = listed.filter((p) => p.side === side && statusOf(p) === "covered").length;
+      const sideCount = listed.filter((p) => p.side === side && statusOf(p) !== "skip").length;
+      html += `<section class="section">
+        <div class="section-head"><h2><span class="side-dot ${side}"></span>${SIDES[side]}</h2><span class="count">${sideCovered} of ${sideCount} covered</span></div>`;
+      if (!rows.length) { html += `<div class="empty" style="padding:18px"><p style="margin:0">Everyone here is covered.</p></div></section>`; continue; }
+      html += `<table class="table yt"><thead><tr><th class="c-person">Person</th><th>Gift</th><th class="c-status">Status</th><th class="c-act"><span class="sr-only">Actions</span></th></tr></thead><tbody>`;
+      for (const p of rows) {
+        const st = statusOf(p);
+        const gs = byPerson[p.id] || [];
+        const pill = st === "need" ? `<span class="pill need">Needs a gift</span>` : st === "skip" ? `<span class="pill skip">Skipping</span>` : st === "idea" ? `<span class="pill idea">Ideas only</span>` : `<span class="pill given">Covered</span>`;
+        const giftHtml = gs.length ? `<div class="gift-list">${gs.map((g) => `
+            <button type="button" class="gift" data-gift="${g.id}">
+              <span class="item">${esc(g.item)}</span>
+              <span class="pill ${g.status}">${STATUS[g.status]}</span>
+              ${!occ ? `<span class="pill occ">${esc(g.occasion)}</span>` : ""}
+              <span class="meta">${[money(g.price), fmtDate(g.gift_date)].filter(Boolean).join(" · ")}</span>
+            </button>`).join("")}</div>` : `<span class="meta" style="color:var(--muted)">Nothing yet</span>`;
+        html += `<tr class="click ${st === "skip" ? "skipped" : ""}" data-person="${p.id}">
+          <td class="person-cell c-person"><div class="name">${esc(p.name)}${p.active ? "" : ` <span class="pill inactive">Inactive</span>`}</div><div class="sub">${esc(p.relationship)}</div></td>
+          <td class="c-gifts">${giftHtml}</td>
+          <td class="c-status">${pill}</td>
+          <td class="c-act"><div class="row-actions">
+            <button class="btn sm" type="button" data-add="${p.id}">+ Gift</button>
+            ${st === "need" || st === "skip" ? `<button class="btn ghost sm" type="button" data-skip="${p.id}" data-on="${st === "skip" ? 0 : 1}">${st === "skip" ? "Unskip" : "Skip"}</button>` : ""}
+          </div></td></tr>`;
+      }
+      html += `</tbody></table></section>`;
+    }
+    if (!listed.length) html += `<div class="empty"><div class="icon">🎁</div><h3>No one on the list for ${year}</h3><p>Add people on the People tab.</p><a class="btn primary" href="?tab=people">Go to People</a></div>`;
+  }
+  if (yearsWithData.length) {
+    html += `<p style="color:var(--muted);font-size:14px">Years with gifts: ${yearsWithData.map((y) => y === year ? `<strong>${y}</strong>` : `<a href="${q({ y })}">${y}</a>`).join(", ")}</p>`;
+  }
+  $("#view").innerHTML = html;
+
+  $("#occSel").onchange = (e) => go({ tab: "year", y: year, occ: e.target.value, show });
+  $("#showSel").onchange = (e) => go({ tab: "year", y: year, occ, show: e.target.value });
+  $("#addGiftTop").onclick = () => giftForm({ year, occasion: occ || "Christmas" });
+  const emptyAdd = $("#emptyAddPerson"); if (emptyAdd) emptyAdd.onclick = () => personForm({});
+  $("#view").querySelectorAll("tr[data-person]").forEach((tr) => {
+    tr.onclick = (e) => {
+      const gb = e.target.closest("[data-gift]");
+      if (gb) { e.stopPropagation(); const g = data.gifts.find((x) => x.id == gb.dataset.gift); return giftForm(g); }
+      const ab = e.target.closest("[data-add]");
+      if (ab) { e.stopPropagation(); return giftForm({ person_id: Number(ab.dataset.add), year, occasion: occ || "Christmas" }); }
+      const sb = e.target.closest("[data-skip]");
+      if (sb) {
+        e.stopPropagation();
+        return api("/skips", { method: "POST", body: { person_id: Number(sb.dataset.skip), year, occasion: occ || "Christmas", skip: sb.dataset.on === "1" } }).then(render);
+      }
+      go({ person: tr.dataset.person });
+    };
+  });
+}
+
+function emptyPeople() {
+  return `<div class="empty"><div class="icon">🎁</div><h3>Start with the people you buy for</h3>
+    <p>Add family members once. Every year they show up here until you mark them inactive.</p>
+    <button class="btn primary" id="emptyAddPerson" type="button">+ Add person</button></div>`;
+}
+
+/* ---------- people ---------- */
+async function loadPeople() { state.people = await api("/people"); return state.people; }
+
+async function renderPeople() {
+  const people = await loadPeople();
+  let html = `<div class="page-head"><h1>People</h1><span style="color:var(--muted)">${people.filter((p) => p.active).length} active</span>
+    <div class="actions"><a class="btn ghost sm" href="/api/export" download>Export backup</a><button class="btn primary" id="addPerson" type="button">+ Add person</button></div></div>`;
+  if (!people.length) html += emptyPeople();
+  else {
+    for (const side of ["caesar", "sarah", "both"]) {
+      const rows = people.filter((p) => p.side === side);
+      if (!rows.length) continue;
+      html += `<section class="section"><div class="section-head"><h2><span class="side-dot ${side}"></span>${SIDES[side]}</h2><span class="count">${rows.length}</span></div>
+      <table class="table"><thead><tr><th>Name</th><th>Relationship</th><th>Birthday</th><th class="num">Gifts logged</th><th class="shrink"><span class="sr-only">Status</span></th></tr></thead><tbody>
+      ${rows.map((p) => `<tr class="click" data-person="${p.id}">
+        <td class="person-cell"><div class="name">${esc(p.name)}</div></td>
+        <td data-label="Relationship">${esc(p.relationship) || "<span style='color:var(--muted)'>-</span>"}</td>
+        <td data-label="Birthday">${fmtBday(p.birthday) || "<span style='color:var(--muted)'>-</span>"}</td>
+        <td class="num" data-label="Gifts logged">${p.gift_count}</td>
+        <td class="shrink">${p.active ? "" : `<span class="pill inactive">Inactive</span>`}</td></tr>`).join("")}
+      </tbody></table></section>`;
+    }
+  }
+  $("#view").innerHTML = html;
+  $("#addPerson").onclick = () => personForm({});
+  const emptyAdd = $("#emptyAddPerson"); if (emptyAdd) emptyAdd.onclick = () => personForm({});
+  $("#view").querySelectorAll("tr[data-person]").forEach((tr) => (tr.onclick = () => go({ person: tr.dataset.person })));
+}
+
+async function renderPerson(id) {
+  const { person: p, gifts } = await api("/people/" + id);
+  const years = [...new Set(gifts.map((g) => g.year))];
+  const total = gifts.filter((g) => g.status !== "idea").reduce((s, g) => s + (g.price || 0), 0);
+  let html = `<div class="crumbs"><a href="?tab=people">People</a> / ${esc(p.name)}</div>
+  <div class="person-head"><div><h1>${esc(p.name)} ${p.active ? "" : `<span class="pill inactive">Inactive</span>`}</h1>
+    <div class="sub"><span class="side-dot ${p.side}"></span>${SIDES[p.side]}${p.relationship ? " · " + esc(p.relationship) : ""}${p.birthday ? " · Birthday " + fmtBday(p.birthday) : ""}</div>
+    <div class="sub">${gifts.length} gift${gifts.length === 1 ? "" : "s"} logged${total ? " · " + money(total) + " total" : ""}</div></div>
+    <div class="actions"><button class="btn" id="editPerson" type="button">Edit</button><button class="btn primary" id="addGift" type="button">+ Add gift</button></div></div>
+  ${p.notes ? `<div class="notes">${esc(p.notes)}</div>` : ""}`;
+  if (!gifts.length) html += `<div class="empty"><div class="icon">🎁</div><h3>No gifts logged yet</h3><p>Add what you got ${esc(p.name)} this year or in past years.</p><button class="btn primary" id="addGift2" type="button">+ Add gift</button></div>`;
+  else {
+    html += `<table class="table"><thead><tr><th class="shrink">Year</th><th>Item</th><th>Occasion</th><th>Date</th><th class="num">Price</th><th>Where</th><th class="shrink">Status</th></tr></thead><tbody>`;
+    for (const y of years) {
+      gifts.filter((g) => g.year === y).forEach((g, i) => {
+        html += `<tr class="click year-group" data-gift="${g.id}">
+          <td class="yr shrink">${i === 0 ? `<a href="?tab=year&y=${y}&occ=" style="text-decoration:none" title="Open ${y}">${y}</a>` : `<span class="sr-only">${y}</span>`}</td>
+          <td><strong>${esc(g.item)}</strong>${g.notes ? `<div style="color:var(--muted);font-size:13.5px">${esc(g.notes)}</div>` : ""}</td>
+          <td data-label="Occasion">${esc(g.occasion)}</td>
+          <td data-label="Date">${fmtDate(g.gift_date) || "<span style='color:var(--muted)'>-</span>"}</td>
+          <td class="num" data-label="Price">${money(g.price) || "<span style='color:var(--muted)'>-</span>"}</td>
+          <td data-label="Where">${isUrl(g.store) ? `<a href="${esc(g.store)}" target="_blank" rel="noopener noreferrer">${esc(new URL(g.store).hostname.replace(/^www\./, ""))}</a>` : esc(g.store) || "<span style='color:var(--muted)'>-</span>"}</td>
+          <td class="shrink"><span class="pill ${g.status}">${STATUS[g.status]}</span></td></tr>`;
+      });
+    }
+    html += `</tbody></table>`;
+  }
+  $("#view").innerHTML = html;
+  $("#editPerson").onclick = () => personForm(p);
+  [$("#addGift"), $("#addGift2")].forEach((b) => b && (b.onclick = () => giftForm({ person_id: p.id, year: THIS_YEAR })));
+  $("#view").querySelectorAll("tr[data-gift]").forEach((tr) => (tr.onclick = (e) => {
+    if (e.target.closest("a")) return;
+    giftForm(gifts.find((g) => g.id == tr.dataset.gift));
+  }));
+}
+
+/* ---------- forms ---------- */
+let sheetSubmit = null, sheetDelete = null;
+function openSheet(title, body, onSubmit, onDelete) {
+  $("#sheetTitle").textContent = title;
+  $("#sheetBody").innerHTML = body;
+  $("#sheetError").textContent = "";
+  $("#sheetDelete").hidden = !onDelete;
+  sheetSubmit = onSubmit; sheetDelete = onDelete;
+  $("#sheet").showModal();
+  const first = $("#sheetBody").querySelector("input:not([type=radio]):not([type=checkbox]),select,textarea");
+  if (first && matchMedia("(min-width: 761px)").matches) first.focus();
+}
+function closeSheet() { $("#sheet").close(); }
+document.addEventListener("DOMContentLoaded", () => {
+  $("#sheet").querySelectorAll("[data-close]").forEach((b) => (b.onclick = closeSheet));
+  $("#sheet").addEventListener("click", (e) => { if (e.target === $("#sheet")) closeSheet(); });
+  $("#sheetForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target).entries());
+    $("#sheetSave").disabled = true;
+    try { await sheetSubmit(data); closeSheet(); render(); }
+    catch (err) { if (err.message !== "login") $("#sheetError").textContent = err.message; }
+    finally { $("#sheetSave").disabled = false; }
+  });
+  $("#sheetDelete").onclick = async () => {
+    if (!sheetDelete) return;
+    try { if (await sheetDelete()) { closeSheet(); render(); } }
+    catch (err) { $("#sheetError").textContent = err.message; }
+  };
+});
+
+function seg(name, options, value) {
+  return `<div class="seg" role="radiogroup">${Object.entries(options).map(([k, v]) => `
+    <label><input type="radio" name="${name}" value="${k}" ${k === value ? "checked" : ""}><span>${esc(v)}</span></label>`).join("")}</div>`;
+}
+
+function personForm(p) {
+  const editing = !!p.id;
+  openSheet(editing ? "Edit person" : "Add person", `
+    <label class="field"><span>Name</span><input name="name" required maxlength="120" value="${esc(p.name)}" autocomplete="off"></label>
+    <div class="field"><span>Whose family</span>${seg("side", { caesar: "Caesar's", sarah: "Sarah's", both: "Both" }, p.side || "caesar")}</div>
+    <div class="grid2">
+      <label class="field"><span>Relationship</span><input name="relationship" maxlength="80" placeholder="Mom, nephew, friend" value="${esc(p.relationship)}"></label>
+      <label class="field"><span>Birthday</span><input name="birthday" type="date" value="${esc(p.birthday)}"></label>
+    </div>
+    <label class="field"><span>Notes (sizes, likes, don't buy)</span><textarea name="notes" maxlength="2000">${esc(p.notes)}</textarea></label>
+    ${editing ? `<label class="check"><input type="checkbox" name="active" ${p.active ? "checked" : ""}> On the gift list (uncheck to stop showing them in new years)</label>` : ""}
+  `, async (d) => {
+    const body = { ...d, active: editing ? d.active === "on" : true };
+    if (editing) await api("/people/" + p.id, { method: "PUT", body });
+    else { const np = await api("/people", { method: "POST", body }); toast(`${np.name} added`); }
+  }, editing ? async () => {
+    if (!confirm(`Delete ${p.name} and all ${p.gift_count ?? "their"} logged gifts? To keep history, uncheck "On the gift list" instead.`)) return false;
+    await api("/people/" + p.id, { method: "DELETE" });
+    history.replaceState(null, "", "?tab=people");
+    return true;
+  } : null);
+}
+
+async function giftForm(g) {
+  if (!state.people.length) await loadPeople();
+  if (!state.people.length) { personForm({}); return; }
+  const editing = !!g.id;
+  const year = g.year || THIS_YEAR;
+  const people = state.people.filter((p) => p.active || p.id === g.person_id);
+  const today = new Date().toISOString().slice(0, 10);
+  openSheet(editing ? "Edit gift" : "Add gift", `
+    <label class="field"><span>For</span><select name="person_id" required>
+      ${g.person_id ? "" : `<option value="">Pick a person</option>`}
+      ${["caesar", "sarah", "both"].map((s) => {
+        const ps = people.filter((p) => p.side === s);
+        return ps.length ? `<optgroup label="${SIDES[s]}">${ps.map((p) => `<option value="${p.id}" ${p.id === g.person_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</optgroup>` : "";
+      }).join("")}
+    </select></label>
+    <label class="field"><span>Item</span><input name="item" required maxlength="300" value="${esc(g.item)}" placeholder="What is it" autocomplete="off"></label>
+    <div class="field"><span>Status</span>${seg("status", STATUS, g.status || "bought")}</div>
+    <div class="grid2">
+      <label class="field"><span>Year</span><input name="year" type="number" min="1990" max="2200" required value="${year}"></label>
+      <label class="field"><span>Occasion</span><input name="occasion" list="occList" required maxlength="60" value="${esc(g.occasion || "Christmas")}"></label>
+    </div>
+    <datalist id="occList">${occOptions().map((o) => `<option value="${esc(o)}">`).join("")}</datalist>
+    <div class="grid2">
+      <label class="field"><span>Date</span><input name="gift_date" type="date" value="${esc(g.gift_date ?? (year === THIS_YEAR ? today : ""))}"></label>
+      <label class="field"><span>Price</span><input name="price" type="number" inputmode="decimal" step="0.01" min="0" value="${g.price ?? ""}" placeholder="0.00"></label>
+    </div>
+    <label class="field"><span>Where (store or link)</span><input name="store" maxlength="300" value="${esc(g.store)}" placeholder="Amazon, Target, https://..."></label>
+    <label class="field"><span>Notes</span><textarea name="notes" maxlength="2000" placeholder="Size, color, gift receipt in drawer...">${esc(g.notes)}</textarea></label>
+  `, async (d) => {
+    if (!d.person_id) throw new Error("Pick who the gift is for");
+    if (editing) { await api("/gifts/" + g.id, { method: "PUT", body: d }); toast("Saved"); }
+    else { await api("/gifts", { method: "POST", body: d }); toast("Gift added"); }
+  }, editing ? async () => {
+    if (!confirm(`Delete "${g.item}"?`)) return false;
+    await api("/gifts/" + g.id, { method: "DELETE" });
+    return true;
+  } : null);
+}
+
+/* ---------- auth ---------- */
+function showLogin() { $("#app").hidden = true; $("#login").hidden = false; $("#loginForm input").focus(); }
+async function boot() {
+  const me = await api("/me");
+  if (!me.ok) return showLogin();
+  $("#login").hidden = true; $("#app").hidden = false;
+  await loadPeople();
+  render();
+}
+$("#loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("#loginError").textContent = "";
+  try { await api("/login", { method: "POST", body: { password: e.target.password.value } }); e.target.reset(); boot(); }
+  catch (err) { $("#loginError").textContent = err.message; }
+});
+$("#logoutBtn").onclick = async () => { await api("/logout", { method: "POST" }); showLogin(); };
+boot();

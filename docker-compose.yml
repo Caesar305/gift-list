@@ -1,0 +1,36 @@
+services:
+  gifts:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file: [.env]
+    restart: unless-stopped
+    volumes:
+      - giftdata:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    labels:
+      - "traefik.enable=${TRAEFIK_ENABLE:-false}"
+      - "traefik.docker.network=${TRAEFIK_NETWORK_NAME:-proxy_default}"
+      - "traefik.http.routers.giftlist-${COMPOSE_PROJECT_NAME}.rule=${TRAEFIK_HOST_RULE:-Host(`gifts.localhost`)}"
+      - "traefik.http.routers.giftlist-${COMPOSE_PROJECT_NAME}.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
+      - "traefik.http.routers.giftlist-${COMPOSE_PROJECT_NAME}.tls=${TRAEFIK_TLS:-true}"
+      - "traefik.http.routers.giftlist-${COMPOSE_PROJECT_NAME}.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-le}"
+      - "traefik.http.routers.giftlist-${COMPOSE_PROJECT_NAME}.service=giftlist-${COMPOSE_PROJECT_NAME}"
+      - "traefik.http.services.giftlist-${COMPOSE_PROJECT_NAME}.loadbalancer.server.port=8000"
+    networks: [proxy]
+
+volumes:
+  giftdata:
+
+networks:
+  proxy:
+    name: ${TRAEFIK_NETWORK_NAME:-proxy_default}
+    external: ${TRAEFIK_NETWORK_EXTERNAL:-false}
