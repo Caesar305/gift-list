@@ -1,7 +1,7 @@
 # Gift List
 
 Family gift tracker for Caesar and Sarah: who we buy for, what we got them, by year and occasion.
-Live at https://gifts.knackai.net (CRM SaaS product, docker06.us-east).
+Live at https://gifts.knackai.net.
 
 - `app/app.py`: Quart API + static file server, SQLite at `$DB_PATH` (named volume `giftdata`).
 - `app/static/`: plain HTML/CSS/JS, no build step.
