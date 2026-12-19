@@ -13,7 +13,7 @@ DB_PATH = os.environ.get("DB_PATH", "/data/gifts.db")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 STATIC = Path(__file__).parent / "static"
 
-SIDES = {"caesar", "sarah", "both"}
+SIDES = {"us", "caesar", "sarah", "both"}
 STATUSES = ["idea", "bought", "wrapped", "given"]
 
 app = Quart(__name__, static_folder=None)

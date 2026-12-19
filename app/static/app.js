@@ -1,5 +1,6 @@
 "use strict";
-const SIDES = { caesar: "Caesar's family", sarah: "Sarah's family", both: "Both of us" };
+const SIDES = { us: "Each other", caesar: "Caesar's family", sarah: "Sarah's family", both: "Both of us" };
+const SIDE_ORDER = Object.keys(SIDES);
 const STATUS = { idea: "Idea", bought: "Bought", wrapped: "Wrapped", given: "Given" };
 const BASE_OCC = ["Christmas", "Birthday", "Mother's Day", "Father's Day", "Valentine's Day", "Anniversary", "Graduation", "Other"];
 const THIS_YEAR = new Date().getFullYear();
@@ -123,7 +124,7 @@ async function renderYear(year, occ, show) {
   if (!state.people.length && !people.length) {
     html += emptyPeople();
   } else {
-    for (const side of ["caesar", "sarah", "both"]) {
+    for (const side of SIDE_ORDER) {
       let rows = listed.filter((p) => p.side === side);
       if (!rows.length) continue;
       if (show === "need") rows = rows.filter((p) => ["need", "idea"].includes(statusOf(p)));
@@ -197,7 +198,7 @@ async function renderPeople() {
     <div class="actions"><a class="btn ghost sm" href="/api/export" download>Export backup</a><button class="btn primary" id="addPerson" type="button">+ Add person</button></div></div>`;
   if (!people.length) html += emptyPeople();
   else {
-    for (const side of ["caesar", "sarah", "both"]) {
+    for (const side of SIDE_ORDER) {
       const rows = people.filter((p) => p.side === side);
       if (!rows.length) continue;
       html += `<section class="section"><div class="section-head"><h2><span class="side-dot ${side}"></span>${SIDES[side]}</h2><span class="count">${rows.length}</span></div>
@@ -294,7 +295,7 @@ function personForm(p) {
   const editing = !!p.id;
   openSheet(editing ? "Edit person" : "Add person", `
     <label class="field"><span>Name</span><input name="name" required maxlength="120" value="${esc(p.name)}" autocomplete="off"></label>
-    <div class="field"><span>Whose family</span>${seg("side", { caesar: "Caesar's", sarah: "Sarah's", both: "Both" }, p.side || "caesar")}</div>
+    <div class="field"><span>Group</span>${seg("side", { caesar: "Caesar's", sarah: "Sarah's", both: "Both", us: "Each other" }, p.side || "caesar")}</div>
     <div class="grid2">
       <label class="field"><span>Relationship</span><input name="relationship" maxlength="80" placeholder="Mom, nephew, friend" value="${esc(p.relationship)}"></label>
       <label class="field"><span>Date of birth</span><input name="birthday" type="date" max="${new Date().toISOString().slice(0, 10)}" value="${esc(p.birthday)}"></label>
@@ -323,7 +324,7 @@ async function giftForm(g) {
   openSheet(editing ? "Edit gift" : "Add gift", `
     <label class="field"><span>For</span><select name="person_id" required>
       ${g.person_id ? "" : `<option value="">Pick a person</option>`}
-      ${["caesar", "sarah", "both"].map((s) => {
+      ${SIDE_ORDER.map((s) => {
         const ps = people.filter((p) => p.side === s);
         return ps.length ? `<optgroup label="${SIDES[s]}">${ps.map((p) => `<option value="${p.id}" ${p.id === g.person_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</optgroup>` : "";
       }).join("")}
