@@ -215,3 +215,19 @@ tr.skipped td{color:#5b6b80}
   .stat{padding:10px 12px}
   .stat .v{font-size:20px}
 }
+.age-at{font-size:12.5px;font-weight:500;color:#5b6b80}
+.btn{text-decoration:none}
+@media (min-width:761px){
+  .table.pt{table-layout:fixed}
+  .table.pt th:nth-child(1){width:26%}.table.pt th:nth-child(2){width:22%}.table.pt th:nth-child(3){width:20%}
+  .table.pt th:nth-child(4){width:10%}.table.pt th:nth-child(5){width:14%}.table.pt th:nth-child(6){width:8%}
+}
+@media (max-width:760px){
+  .table.pt tr{padding:10px 12px}
+  .table.pt td{display:inline;width:auto;padding:0;color:#5b6b80;font-size:14px}
+  .table.pt td:first-child{display:block;color:var(--ink);font-size:15px;margin-bottom:2px}
+  .table.pt td.na,.table.pt td:empty{display:none}
+  .table.pt td:not(:first-child):not(.na)~td:not(.na)::before{content:" · "}
+}
+.m-only{display:none}
+@media (max-width:760px){.m-only{display:inline}}

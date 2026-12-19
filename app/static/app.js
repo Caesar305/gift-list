@@ -7,7 +7,16 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (n) => n == null || n === "" ? "" : Number(n).toLocaleString("en-US", { style: "currency", currency: "USD" });
 const fmtDate = (d) => { if (!d) return ""; const [y, m, dd] = d.split("-").map(Number); return new Date(y, m - 1, dd).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); };
-const fmtBday = (d) => { if (!d) return ""; const [y, m, dd] = d.split("-").map(Number); return new Date(y || 2000, m - 1, dd).toLocaleDateString("en-US", { month: "short", day: "numeric" }); };
+const fmtDob = (d) => { if (!d) return ""; const [y, m, dd] = d.split("-").map(Number); return new Date(y, m - 1, dd).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); };
+// age on a given date (default: today); null when unknown or not born yet
+const ageOn = (dob, at = new Date()) => {
+  if (!dob) return null; const [y, m, d] = dob.split("-").map(Number); if (!y) return null;
+  let a = at.getFullYear() - y; if (at.getMonth() + 1 < m || (at.getMonth() + 1 === m && at.getDate() < d)) a--;
+  return a < 0 ? null : a;
+};
+const ageLabel = (a) => a == null ? "" : a === 0 ? "under 1" : "age " + a;
+// age at a gift: its date, else Dec 25 of its year
+const giftAge = (dob, g) => { if (g.gift_date) { const [y, m, d] = g.gift_date.split("-").map(Number); return ageOn(dob, new Date(y, m - 1, d)); } return ageOn(dob, new Date(g.year, 11, 25)); };
 const isUrl = (s) => /^https?:\/\//i.test(s || "");
 
 let state = { people: [], occasions: [] };
@@ -136,7 +145,7 @@ async function renderYear(year, occ, show) {
               <span class="meta">${[money(g.price), fmtDate(g.gift_date)].filter(Boolean).join(" · ")}</span>
             </button>`).join("")}</div>` : `<span class="meta" style="color:var(--muted)">Nothing yet</span>`;
         html += `<tr class="click ${st === "skip" ? "skipped" : ""}" data-person="${p.id}">
-          <td class="person-cell c-person"><div class="name">${esc(p.name)}${p.active ? "" : ` <span class="pill inactive">Inactive</span>`}</div><div class="sub">${esc(p.relationship)}</div></td>
+          <td class="person-cell c-person"><div class="name">${esc(p.name)}${p.active ? "" : ` <span class="pill inactive">Inactive</span>`}</div><div class="sub">${[esc(p.relationship), ageLabel(ageOn(p.birthday, new Date(year, 11, 25)))].filter(Boolean).join(" · ")}</div></td>
           <td class="c-gifts">${giftHtml}</td>
           <td class="c-status">${pill}</td>
           <td class="c-act"><div class="row-actions">
@@ -192,12 +201,13 @@ async function renderPeople() {
       const rows = people.filter((p) => p.side === side);
       if (!rows.length) continue;
       html += `<section class="section"><div class="section-head"><h2><span class="side-dot ${side}"></span>${SIDES[side]}</h2><span class="count">${rows.length}</span></div>
-      <table class="table"><thead><tr><th>Name</th><th>Relationship</th><th>Birthday</th><th class="num">Gifts logged</th><th class="shrink"><span class="sr-only">Status</span></th></tr></thead><tbody>
+      <table class="table pt"><thead><tr><th>Name</th><th>Relationship</th><th>Date of birth</th><th class="num">Age</th><th class="num">Gifts logged</th><th class="shrink"><span class="sr-only">Status</span></th></tr></thead><tbody>
       ${rows.map((p) => `<tr class="click" data-person="${p.id}">
         <td class="person-cell"><div class="name">${esc(p.name)}</div></td>
-        <td data-label="Relationship">${esc(p.relationship) || "<span style='color:var(--muted)'>-</span>"}</td>
-        <td data-label="Birthday">${fmtBday(p.birthday) || "<span style='color:var(--muted)'>-</span>"}</td>
-        <td class="num" data-label="Gifts logged">${p.gift_count}</td>
+        <td class="${p.relationship ? "" : "na"}">${esc(p.relationship) || "<span style='color:var(--muted)'>-</span>"}</td>
+        <td class="${p.birthday ? "" : "na"}" ><span class="m-only">Born </span>${fmtDob(p.birthday) || "<span style='color:var(--muted)'>-</span>"}</td>
+        <td class="num ${ageOn(p.birthday) == null ? "na" : ""}" ><span class="m-only">age </span>${ageOn(p.birthday) ?? "<span style='color:var(--muted)'>-</span>"}</td>
+        <td class="num" >${p.gift_count}<span class="m-only"> gift${p.gift_count === 1 ? "" : "s"}</span></td>
         <td class="shrink">${p.active ? "" : `<span class="pill inactive">Inactive</span>`}</td></tr>`).join("")}
       </tbody></table></section>`;
     }
@@ -214,7 +224,7 @@ async function renderPerson(id) {
   const total = gifts.filter((g) => g.status !== "idea").reduce((s, g) => s + (g.price || 0), 0);
   let html = `<div class="crumbs"><a href="?tab=people">People</a> / ${esc(p.name)}</div>
   <div class="person-head"><div><h1>${esc(p.name)} ${p.active ? "" : `<span class="pill inactive">Inactive</span>`}</h1>
-    <div class="sub"><span class="side-dot ${p.side}"></span>${SIDES[p.side]}${p.relationship ? " · " + esc(p.relationship) : ""}${p.birthday ? " · Birthday " + fmtBday(p.birthday) : ""}</div>
+    <div class="sub"><span class="side-dot ${p.side}"></span>${SIDES[p.side]}${p.relationship ? " · " + esc(p.relationship) : ""}${p.birthday ? " · Born " + fmtDob(p.birthday) + (ageOn(p.birthday) != null ? " (" + ageLabel(ageOn(p.birthday)) + ")" : "") : ""}</div>
     <div class="sub">${gifts.length} gift${gifts.length === 1 ? "" : "s"} logged${total ? " · " + money(total) + " total" : ""}</div></div>
     <div class="actions"><button class="btn" id="editPerson" type="button">Edit</button><button class="btn primary" id="addGift" type="button">+ Add gift</button></div></div>
   ${p.notes ? `<div class="notes">${esc(p.notes)}</div>` : ""}`;
@@ -224,7 +234,7 @@ async function renderPerson(id) {
     for (const y of years) {
       gifts.filter((g) => g.year === y).forEach((g, i) => {
         html += `<tr class="click year-group" data-gift="${g.id}">
-          <td class="yr shrink">${i === 0 ? `<a href="?tab=year&y=${y}&occ=" style="text-decoration:none" title="Open ${y}">${y}</a>` : `<span class="sr-only">${y}</span>`}</td>
+          <td class="yr shrink">${i === 0 ? `<a href="?tab=year&y=${y}&occ=" style="text-decoration:none" title="Open ${y}">${y}</a>` : `<span class="sr-only">${y}</span>`}${giftAge(p.birthday, g) != null ? `<div class="age-at">${ageLabel(giftAge(p.birthday, g))}</div>` : ""}</td>
           <td><strong>${esc(g.item)}</strong>${g.notes ? `<div style="color:var(--muted);font-size:13.5px">${esc(g.notes)}</div>` : ""}</td>
           <td data-label="Occasion">${esc(g.occasion)}</td>
           <td data-label="Date">${fmtDate(g.gift_date) || "<span style='color:var(--muted)'>-</span>"}</td>
@@ -287,7 +297,7 @@ function personForm(p) {
     <div class="field"><span>Whose family</span>${seg("side", { caesar: "Caesar's", sarah: "Sarah's", both: "Both" }, p.side || "caesar")}</div>
     <div class="grid2">
       <label class="field"><span>Relationship</span><input name="relationship" maxlength="80" placeholder="Mom, nephew, friend" value="${esc(p.relationship)}"></label>
-      <label class="field"><span>Birthday</span><input name="birthday" type="date" value="${esc(p.birthday)}"></label>
+      <label class="field"><span>Date of birth</span><input name="birthday" type="date" max="${new Date().toISOString().slice(0, 10)}" value="${esc(p.birthday)}"></label>
     </div>
     <label class="field"><span>Notes (sizes, likes, don't buy)</span><textarea name="notes" maxlength="2000">${esc(p.notes)}</textarea></label>
     ${editing ? `<label class="check"><input type="checkbox" name="active" ${p.active ? "checked" : ""}> On the gift list (uncheck to stop showing them in new years)</label>` : ""}
