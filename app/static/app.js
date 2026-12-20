@@ -75,10 +75,13 @@ async function renderYear(year, occ, show) {
   const [data, sx] = await Promise.all([api("/year/" + year), api("/exchanges?year=" + year)]);
   santaData = sx;
   const exs = sx.exchanges.filter((x) => !occ || x.occasion === occ);
-  const memberOf = {};
-  exs.forEach((ex) => ex.members.forEach((m) => { if (m.person_id && !memberOf[m.person_id]) memberOf[m.person_id] = { ex, m }; }));
-  const slots = exs.flatMap((ex) => DRAWERS.filter(([k]) => ex[k]).map(([k, who]) => ({ ex, who, m: ex.members.find((m) => m.id === ex[k]) }))).filter((x) => x.m);
-  const slotCovered = (sl) => sl.m.santa_gifts.some((g) => g.status !== "idea");
+  // person_id -> { ex, m } for everyone in a Secret Santa, and -> { ex, m, who } for the people we drew
+  const memberOf = {}, drawn = {};
+  exs.forEach((ex) => ex.members.forEach((m) => {
+    if (!m.person_id) return;
+    memberOf[m.person_id] ||= { ex, m };
+    DRAWERS.forEach(([k, who]) => { if (ex[k] === m.id) drawn[m.person_id] = { ex, m, who }; });
+  }));
   state.occasions = data.occasions;
   const people = data.people;
   const matchOcc = (g) => !occ || g.occasion === occ;
@@ -86,22 +89,22 @@ async function renderYear(year, occ, show) {
   const skipped = new Set(data.skips.filter((s) => !occ || s.occasion === occ).map((s) => s.person_id));
   const byPerson = {};
   gifts.forEach((g) => (byPerson[g.person_id] ||= []).push(g));
+  const santaGifts = (p) => (byPerson[p.id] || []).filter((g) => g.exchange_id);
+  const directGifts = (p) => (byPerson[p.id] || []).filter((g) => !g.exchange_id);
 
-  // a Secret Santa gift never stands in for the direct gift
+  // someone we drew is covered by the Secret Santa gift (direct gift optional); everyone else by a direct gift
   const statusOf = (p) => {
-    const gs = (byPerson[p.id] || []).filter((g) => !g.exchange_id);
+    const gs = drawn[p.id] ? santaGifts(p) : directGifts(p);
     if (gs.some((g) => g.status !== "idea")) return "covered";
     if (skipped.has(p.id)) return "skip";
     return gs.length ? "idea" : "need";
   };
-  const listed = people.filter((p) => p.active || (byPerson[p.id] || []).some((g) => !g.exchange_id));
-  const countedRows = listed.filter((p) => statusOf(p) !== "skip");
-  const counted = { length: countedRows.length + slots.length };
-  const covered = countedRows.filter((p) => statusOf(p) === "covered").length + slots.filter(slotCovered).length;
+  const listed = people.filter((p) => p.active || drawn[p.id] || (byPerson[p.id] || []).length);
+  const counted = listed.filter((p) => statusOf(p) !== "skip");
+  const covered = counted.filter((p) => statusOf(p) === "covered").length;
   const spent = gifts.filter((g) => g.status !== "idea").reduce((s, g) => s + (g.price || 0), 0);
   const pct = counted.length ? Math.round((covered / counted.length) * 100) : 0;
   const yearsWithData = data.years;
-  const inSanta = new Set(data.santa.filter((m) => !occ || m.occasion === occ).map((m) => m.person_id));
 
   const q = (o) => "?" + new URLSearchParams({ tab: "year", y: year, occ, show, ...o }).toString();
   const occSel = `<select class="select" id="occSel" aria-label="Occasion">
@@ -112,6 +115,9 @@ async function renderYear(year, occ, show) {
       <option value="all" ${show === "all" ? "selected" : ""}>Everyone</option>
       <option value="need" ${show === "need" ? "selected" : ""}>Still need a gift</option>
     </select>`;
+  const santaBtn = exs.length
+    ? `<button class="btn ghost sm" type="button" data-act="edit-ex" data-ex="${exs[0].id}" title="Members, budget, who we drew">Secret Santa</button>`
+    : `<button class="btn ghost sm" type="button" data-act="new-ex">+ Secret Santa</button>`;
 
   let html = `
   <h1 class="sr-only">Gifts for ${year}</h1>
@@ -123,7 +129,7 @@ async function renderYear(year, occ, show) {
     </div>
     ${year !== THIS_YEAR ? `<a class="btn ghost sm" href="${q({ y: THIS_YEAR })}">Back to ${THIS_YEAR}</a>` : ""}
     <div class="actions filters">${occSel}${showSel}</div>
-    <button class="btn ghost sm" type="button" data-act="new-ex">+ Secret Santa</button>
+    ${santaBtn}
     <button class="btn primary add-top" id="addGiftTop" type="button">+ Add gift</button>
   </div>
   <div class="stats">
@@ -133,7 +139,15 @@ async function renderYear(year, occ, show) {
     <div class="stat"><div class="k">Spent</div><div class="v">${money(spent) || "$0.00"}</div></div>
   </div>`;
 
-  for (const ex of exs) html += santaSection(ex, slots, listed);
+  const chips = (gs) => `<div class="gift-list">${gs.map((g) => `
+      <button type="button" class="gift" data-gift="${g.id}">
+        <span class="item">${esc(g.item)}</span>
+        <span class="pill ${g.status}">${STATUS[g.status]}</span>
+        ${!occ ? `<span class="pill occ">${esc(g.occasion)}</span>` : ""}
+        <span class="meta">${[money(g.price), fmtDate(g.gift_date)].filter(Boolean).join(" · ")}</span>
+      </button>`).join("")}</div>`;
+  const nothing = (t) => `<span class="meta" style="color:var(--muted)">${t}</span>`;
+
   if (!state.people.length && !people.length) {
     html += emptyPeople();
   } else {
@@ -149,24 +163,26 @@ async function renderYear(year, occ, show) {
       html += `<table class="table yt"><thead><tr><th class="c-person">Person</th><th>Gift</th><th class="c-status">Status</th><th class="c-act"><span class="sr-only">Actions</span></th></tr></thead><tbody>`;
       for (const p of rows) {
         const st = statusOf(p);
-        const gs = byPerson[p.id] || [];
+        const d = drawn[p.id], mem = memberOf[p.id];
         const pill = st === "need" ? `<span class="pill need">Needs a gift</span>` : st === "skip" ? `<span class="pill skip">Skipping</span>` : st === "idea" ? `<span class="pill idea">Ideas only</span>` : `<span class="pill given">Covered</span>`;
-        const giftHtml = gs.length ? `<div class="gift-list">${gs.map((g) => `
-            <button type="button" class="gift" data-gift="${g.id}">
-              <span class="item">${esc(g.item)}</span>
-              <span class="pill ${g.status}">${STATUS[g.status]}</span>
-              ${g.exchange_id ? `<span class="pill santa">Secret Santa</span>` : ""}
-              ${!occ ? `<span class="pill occ">${esc(g.occasion)}</span>` : ""}
-              <span class="meta">${[money(g.price), fmtDate(g.gift_date)].filter(Boolean).join(" · ")}</span>
-            </button>`).join("")}</div>` : `<span class="meta" style="color:var(--muted)">Nothing yet</span>`;
-        const mem = memberOf[p.id];
+        const ss = santaGifts(p), dg = directGifts(p);
+        let giftHtml;
+        if (d || ss.length) {
+          giftHtml = `<div class="gift-line"><span class="gl-label santa">Secret Santa</span>${ss.length ? chips(ss) : nothing("Nothing yet")}</div>
+            <div class="gift-line"><span class="gl-label">Direct</span>${dg.length ? chips(dg) : nothing("Optional")}</div>`;
+        } else {
+          giftHtml = dg.length ? chips(dg) : nothing("Nothing yet");
+        }
         const wl = mem && mem.m.wishes.length ? wishDetails(mem.ex, mem.m) : "";
+        const badge = mem ? ` <span class="pill santa-in" title="${esc(mem.ex.name)}">Secret Santa${d ? " · " + d.who + "'s pick" : ""}</span>` : "";
         html += `<tr class="click ${st === "skip" ? "skipped" : ""}" data-person="${p.id}">
-          <td class="person-cell c-person"><div class="name">${esc(p.name)}${p.active || inSanta.has(p.id) ? "" : ` <span class="pill inactive">Inactive</span>`}</div><div class="sub">${[esc(p.relationship), ageLabel(ageOn(p.birthday, new Date(year, 11, 25)))].filter(Boolean).join(" · ")}${inSanta.has(p.id) ? ` <span class="pill santa-in" title="In a Secret Santa this year">In Secret Santa</span>` : ""}</div></td>
+          <td class="person-cell c-person"><div class="name">${esc(p.name)}${p.active || d ? "" : ` <span class="pill inactive">Inactive</span>`}</div><div class="sub">${[esc(p.relationship), ageLabel(ageOn(p.birthday, new Date(year, 11, 25)))].filter(Boolean).join(" · ")}${badge}</div></td>
           <td class="c-gifts">${giftHtml}${wl}</td>
           <td class="c-status">${pill}</td>
           <td class="c-act"><div class="row-actions">
-            <button class="btn sm" type="button" data-add="${p.id}">+ Gift</button>
+            ${d ? `<button class="btn sm" type="button" data-act="santa-gift" data-ex="${d.ex.id}" data-m="${d.m.id}">+ Santa gift</button>
+                   <button class="btn sm" type="button" data-add="${p.id}">+ Direct</button>`
+                : `<button class="btn sm" type="button" data-add="${p.id}">+ Gift</button>`}
             ${st === "need" || st === "skip" ? `<button class="btn ghost sm" type="button" data-skip="${p.id}" data-on="${st === "skip" ? 0 : 1}">${st === "skip" ? "Unskip" : "Skip"}</button>` : ""}
           </div></td></tr>`;
       }
@@ -184,14 +200,13 @@ async function renderYear(year, occ, show) {
   $("#addGiftTop").onclick = () => giftForm({ year, occasion: occ || "Christmas" });
   const emptyAdd = $("#emptyAddPerson"); if (emptyAdd) emptyAdd.onclick = () => personForm({});
   $("#view").onclick = (e) => santaClick(e, year);
-  $("#view").onchange = (e) => santaChange(e);
   $("#view").querySelectorAll("tr[data-person]").forEach((tr) => {
     tr.onclick = (e) => {
-      if (e.target.closest("[data-act], details, select, a")) return;
+      if (e.target.closest("[data-act], details, a")) return;
       const gb = e.target.closest("[data-gift]");
       if (gb) { e.stopPropagation(); const g = data.gifts.find((x) => x.id == gb.dataset.gift); return giftForm(g); }
       const ab = e.target.closest("[data-add]");
-      if (ab) { e.stopPropagation(); return giftForm({ person_id: Number(ab.dataset.add), year, occasion: occ || "Christmas" }); }
+      if (ab) { e.stopPropagation(); return giftForm({ person_id: Number(ab.dataset.add), year, occasion: occ || "Christmas", exchange_id: null }); }
       const sb = e.target.closest("[data-skip]");
       if (sb) {
         e.stopPropagation();
@@ -396,64 +411,6 @@ function wishDetails(ex, m, open) {
     <button class="btn ghost sm" type="button" data-act="add-wish" data-ex="${ex.id}" data-m="${m.id}">+ Add wish</button></details>`;
 }
 
-function giftChips(gs) {
-  return `<div class="gift-list">${gs.map((g) => `<button type="button" class="gift" data-act="edit-gift" data-g="${g.id}">
-    <span class="item">${esc(g.item)}</span><span class="pill ${g.status}">${STATUS[g.status]}</span>
-    <span class="meta">${money(g.price)}</span></button>`).join("")}</div>`;
-}
-
-function linkSelect(m) {
-  return `<select class="select sm-select" data-act="link" data-m="${m.id}" aria-label="Link ${esc(m.name)} to a person">
-    <option value="">Not on our list</option>${SIDE_ORDER.map((s) => {
-      const ps = state.people.filter((p) => p.side === s);
-      return ps.length ? `<optgroup label="${SIDES[s]}">${ps.map((p) => `<option value="${p.id}" ${p.id === m.person_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</optgroup>` : "";
-    }).join("")}<option value="new">+ Add to People</option></select>`;
-}
-
-// the Secret Santa block at the top of a year: who we drew, their gift and wish list, then the rest of the group
-function santaSection(ex, slots, listed) {
-  const mine = slots.filter((s) => s.ex === ex);
-  const drawnIds = new Set(mine.map((s) => s.m.id));
-  const onPage = new Set(listed.map((p) => p.id));
-  const rest = ex.members.filter((m) => !drawnIds.has(m.id) && !(m.person_id && onPage.has(m.person_id)));
-  const facts = [ex.exchange_date && fmtDate(ex.exchange_date), ex.budget != null && money(ex.budget) + " budget", ex.members.length + " people"].filter(Boolean).join(" · ");
-  let html = `<section class="section santa-sec">
-    <div class="section-head"><h2><span class="side-dot santa"></span>${esc(ex.name)}</h2><span class="count">${facts}</span>
-      <span class="sec-actions">${isUrl(ex.link) ? `<a class="btn ghost sm" href="${esc(ex.link)}" target="_blank" rel="noopener noreferrer">Group site</a>` : ""}
-      <button class="btn ghost sm" type="button" data-act="edit-ex" data-ex="${ex.id}">Edit</button></span></div>
-    <table class="table yt"><thead><tr><th class="c-person">Who we drew</th><th>Gift</th><th class="c-status">Status</th><th class="c-act"><span class="sr-only">Actions</span></th></tr></thead><tbody>`;
-  for (const [k, who] of DRAWERS) {
-    const sl = mine.find((s) => s.who === who);
-    if (!sl) {
-      html += `<tr><td class="person-cell c-person"><div class="name muted-name">Not set</div><div class="sub">${who}'s pick</div></td>
-        <td class="c-gifts"><span class="meta">Add who ${who} drew to track it here.</span></td><td class="c-status"></td>
-        <td class="c-act"><div class="row-actions"><button class="btn sm" type="button" data-act="edit-ex" data-ex="${ex.id}">Set</button></div></td></tr>`;
-      continue;
-    }
-    const m = sl.m;
-    const bought = m.santa_gifts.filter((g) => g.status !== "idea");
-    const spent = bought.reduce((s, g) => s + (g.price || 0), 0);
-    const pill = bought.length ? `<span class="pill given">Covered</span>` : m.santa_gifts.length ? `<span class="pill idea">Ideas only</span>` : `<span class="pill need">Needs a gift</span>`;
-    html += `<tr><td class="person-cell c-person"><div class="name">${esc(m.name)}</div><div class="sub">${who}'s pick${ex.budget != null ? ` · ${money(spent)} of ${money(ex.budget)}` : ""}</div></td>
-      <td class="c-gifts">${m.santa_gifts.length ? giftChips(m.santa_gifts) : `<span class="meta" style="color:var(--muted)">Nothing yet</span>`}
-        ${m.wishes.length ? wishDetails(ex, m) : `<div><button class="btn ghost sm" type="button" data-act="add-wish" data-ex="${ex.id}" data-m="${m.id}">+ Add wish</button></div>`}</td>
-      <td class="c-status">${pill}</td>
-      <td class="c-act"><div class="row-actions"><button class="btn sm" type="button" data-act="santa-gift" data-ex="${ex.id}" data-m="${m.id}">+ Gift</button></div></td></tr>`;
-  }
-  if (rest.length) {
-    html += `<tr class="rest-row"><td colspan="4"><details class="rest"><summary>Rest of the group: ${rest.map((m) => esc(m.name)).join(", ")}</summary>
-      <div class="rest-list">${rest.map((m) => `<div class="rest-m">
-        <div class="rest-head"><strong>${esc(m.name)}</strong>${linkSelect(m)}
-          <button class="btn ghost sm" type="button" data-act="direct-gift" data-ex="${ex.id}" data-m="${m.id}">+ Direct gift</button></div>
-        ${m.direct_gifts.length ? giftChips(m.direct_gifts) : ""}
-        ${m.wishes.length ? `<ul class="wishes">${m.wishes.map((w) => wishHtml(ex, m, w)).join("")}</ul>` : `<p class="meta" style="margin:4px 0 0">No wish list.</p>`}
-        <button class="btn ghost sm" type="button" data-act="add-wish" data-ex="${ex.id}" data-m="${m.id}">+ Add wish</button></div>`).join("")}</div>
-    </details></td></tr>`;
-  }
-  html += `</tbody></table></section>`;
-  return html;
-}
-
 function findEx(id) { return santaData.exchanges.find((x) => x.id === Number(id)); }
 function findMember(ex, mid) { return ex.members.find((m) => m.id === Number(mid)); }
 
@@ -488,17 +445,6 @@ async function santaClick(e, year) {
       return giftForm({ person_id: pid, year: ex.year, occasion: ex.occasion, exchange_id: isSanta ? ex.id : null,
         item: w ? w.item : "", store: w ? w.link : "", price: w ? w.price : null, notes: w ? w.notes : "", status: "bought" });
     }
-  } catch (err) { if (err.message !== "login") toast(err.message); }
-}
-
-async function santaChange(e) {
-  const sel = e.target.closest("select[data-act=link]");
-  if (!sel) return;
-  const body = sel.value === "new" ? { create: true, side: "caesar" } : { person_id: sel.value || null };
-  try {
-    await api("/exchange-members/" + sel.dataset.m, { method: "PUT", body });
-    if (sel.value === "new") { await loadPeople(); toast("Added to People"); } else toast("Saved");
-    render();
   } catch (err) { if (err.message !== "login") toast(err.message); }
 }
 

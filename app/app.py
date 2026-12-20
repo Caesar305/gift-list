@@ -302,7 +302,9 @@ async def year_view(year):
     with db() as conn:
         people = rows(conn.execute(
             "SELECT * FROM people WHERE active = 1 OR id IN (SELECT person_id FROM gifts WHERE year = ?) "
-            "ORDER BY side, name COLLATE NOCASE", (year,)))
+            "OR id IN (SELECT m.person_id FROM exchange_members m JOIN exchanges e ON e.id = m.exchange_id "
+            "          WHERE e.year = ? AND m.id IN (e.caesar_drew, e.sarah_drew)) "
+            "ORDER BY side, name COLLATE NOCASE", (year, year)))
         gifts = rows(conn.execute(
             "SELECT * FROM gifts WHERE year = ? ORDER BY gift_date, id", (year,)))
         skips = rows(conn.execute("SELECT person_id, occasion FROM skips WHERE year = ?", (year,)))
@@ -473,6 +475,20 @@ def clean_exchange(data):
     }
 
 
+def ensure_drawn_people(conn, eid):
+    """Whoever Caesar or Sarah drew needs a person row so their gift has somewhere to go.
+    New ones start inactive: they show up on By year only in years they are drawn or get a gift."""
+    ex = conn.execute("SELECT name, caesar_drew, sarah_drew FROM exchanges WHERE id = ?", (eid,)).fetchone()
+    for mid in (ex["caesar_drew"], ex["sarah_drew"]):
+        if not mid:
+            continue
+        m = conn.execute("SELECT name, person_id FROM exchange_members WHERE id = ?", (mid,)).fetchone()
+        if m and not m["person_id"]:
+            pid = conn.execute("INSERT INTO people (name, side, notes, active) VALUES (?, 'caesar', ?, 0)",
+                               (m["name"], f"Added from {ex['name']}")).lastrowid
+            conn.execute("UPDATE exchange_members SET person_id = ? WHERE id = ?", (pid, mid))
+
+
 def save_exchange(conn, eid, ex):
     existing = {r["name"].lower(): r["id"] for r in conn.execute(
         "SELECT id, name FROM exchange_members WHERE exchange_id = ?", (eid,)).fetchall()}
@@ -496,6 +512,7 @@ def save_exchange(conn, eid, ex):
         "caesar_drew=?, sarah_drew=? WHERE id=?",
         (ex["year"], ex["name"], ex["occasion"], ex["budget"], ex["exchange_date"], ex["link"], ex["notes"],
          keep.get(ex["caesar_drew"]), keep.get(ex["sarah_drew"]), eid))
+    ensure_drawn_people(conn, eid)
 
 
 @app.get("/api/exchanges")

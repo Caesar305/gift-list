@@ -287,3 +287,10 @@ tr.rest-row td{background:#fbfcfd}
   .rest-list{grid-template-columns:1fr}
   .table.yt tr.rest-row{display:block;padding:10px 12px}
 }
+
+/* 1.5 two gift lines for the person we drew */
+.gift-line{display:flex;gap:10px;align-items:flex-start}
+.gift-line+.gift-line{margin-top:8px}
+.gl-label{flex:0 0 108px;white-space:nowrap;font-size:12px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;color:#5b6b80;padding-top:3px}
+.gl-label.santa{color:#991b1b}
+.gift-line .gift-list{flex:1;min-width:0}
