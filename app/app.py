@@ -644,6 +644,9 @@ async def headers(resp):
     resp.headers["X-Frame-Options"] = "DENY"
     if request.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
+    else:
+        # revalidate HTML/JS/CSS on every load so a release never mixes old JS with new HTML
+        resp.headers["Cache-Control"] = "no-cache"
     return resp
 
 
