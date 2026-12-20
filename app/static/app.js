@@ -57,9 +57,11 @@ async function render() {
   const p = params();
   const tab = p.get("person") ? "people" : (p.get("tab") || "year");
   document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === tab));
+  $("#view").onclick = null; $("#view").onchange = null;
   try {
     if (p.get("person")) await renderPerson(Number(p.get("person")));
     else if (tab === "people") await renderPeople();
+    else if (tab === "santa") await renderSanta(Number(p.get("y")) || THIS_YEAR);
     else await renderYear(Number(p.get("y")) || THIS_YEAR, p.get("occ") ?? "Christmas", p.get("show") || "all");
   } catch (e) { if (e.message !== "login") $("#view").innerHTML = `<div class="empty"><h3>Could not load</h3><p>${esc(e.message)}</p></div>`; }
 }
@@ -91,6 +93,7 @@ async function renderYear(year, occ, show) {
   const spent = gifts.filter((g) => g.status !== "idea").reduce((s, g) => s + (g.price || 0), 0);
   const pct = counted.length ? Math.round((covered / counted.length) * 100) : 0;
   const yearsWithData = data.years;
+  const inSanta = new Set(data.santa.filter((m) => !occ || m.occasion === occ).map((m) => m.person_id));
 
   const q = (o) => "?" + new URLSearchParams({ tab: "year", y: year, occ, show, ...o }).toString();
   const occSel = `<select class="select" id="occSel" aria-label="Occasion">
@@ -142,11 +145,12 @@ async function renderYear(year, occ, show) {
             <button type="button" class="gift" data-gift="${g.id}">
               <span class="item">${esc(g.item)}</span>
               <span class="pill ${g.status}">${STATUS[g.status]}</span>
+              ${g.exchange_id ? `<span class="pill santa">Secret Santa</span>` : ""}
               ${!occ ? `<span class="pill occ">${esc(g.occasion)}</span>` : ""}
               <span class="meta">${[money(g.price), fmtDate(g.gift_date)].filter(Boolean).join(" · ")}</span>
             </button>`).join("")}</div>` : `<span class="meta" style="color:var(--muted)">Nothing yet</span>`;
         html += `<tr class="click ${st === "skip" ? "skipped" : ""}" data-person="${p.id}">
-          <td class="person-cell c-person"><div class="name">${esc(p.name)}${p.active ? "" : ` <span class="pill inactive">Inactive</span>`}</div><div class="sub">${[esc(p.relationship), ageLabel(ageOn(p.birthday, new Date(year, 11, 25)))].filter(Boolean).join(" · ")}</div></td>
+          <td class="person-cell c-person"><div class="name">${esc(p.name)}${p.active || inSanta.has(p.id) ? "" : ` <span class="pill inactive">Inactive</span>`}</div><div class="sub">${[esc(p.relationship), ageLabel(ageOn(p.birthday, new Date(year, 11, 25)))].filter(Boolean).join(" · ")}${inSanta.has(p.id) ? ` <span class="pill santa-in" title="In a Secret Santa this year">In Secret Santa</span>` : ""}</div></td>
           <td class="c-gifts">${giftHtml}</td>
           <td class="c-status">${pill}</td>
           <td class="c-act"><div class="row-actions">
@@ -236,7 +240,7 @@ async function renderPerson(id) {
       gifts.filter((g) => g.year === y).forEach((g, i) => {
         html += `<tr class="click year-group" data-gift="${g.id}">
           <td class="yr shrink">${i === 0 ? `<a href="?tab=year&y=${y}&occ=" style="text-decoration:none" title="Open ${y}">${y}</a>` : `<span class="sr-only">${y}</span>`}${giftAge(p.birthday, g) != null ? `<div class="age-at">${ageLabel(giftAge(p.birthday, g))}</div>` : ""}</td>
-          <td><strong>${esc(g.item)}</strong>${g.notes ? `<div style="color:var(--muted);font-size:13.5px">${esc(g.notes)}</div>` : ""}</td>
+          <td><strong>${esc(g.item)}</strong>${g.exchange_id ? ` <span class="pill santa">Secret Santa</span>` : ""}${g.notes ? `<div style="color:var(--muted);font-size:13.5px">${esc(g.notes)}</div>` : ""}</td>
           <td data-label="Occasion">${esc(g.occasion)}</td>
           <td data-label="Date">${fmtDate(g.gift_date) || "<span style='color:var(--muted)'>-</span>"}</td>
           <td class="num" data-label="Price">${money(g.price) || "<span style='color:var(--muted)'>-</span>"}</td>
@@ -321,6 +325,9 @@ async function giftForm(g) {
   const year = g.year || THIS_YEAR;
   const people = state.people.filter((p) => p.active || p.id === g.person_id);
   const today = new Date().toISOString().slice(0, 10);
+  let exchanges = [];
+  try { exchanges = (await api("/exchanges?year=" + year)).exchanges; } catch (e) { if (e.message === "login") return; }
+  if (g.exchange_id && !exchanges.some((x) => x.id === g.exchange_id)) exchanges.push({ id: g.exchange_id, name: "Secret Santa (other year)" });
   openSheet(editing ? "Edit gift" : "Add gift", `
     <label class="field"><span>For</span><select name="person_id" required>
       ${g.person_id ? "" : `<option value="">Pick a person</option>`}
@@ -330,6 +337,10 @@ async function giftForm(g) {
       }).join("")}
     </select></label>
     <label class="field"><span>Item</span><input name="item" required maxlength="300" value="${esc(g.item)}" placeholder="What is it" autocomplete="off"></label>
+    ${exchanges.length ? `<label class="field"><span>Kind of gift</span><select name="exchange_id">
+      <option value="">Direct gift</option>
+      ${exchanges.map((x) => `<option value="${x.id}" ${x.id === g.exchange_id ? "selected" : ""}>Secret Santa: ${esc(x.name)}</option>`).join("")}
+    </select></label>` : ""}
     <div class="field"><span>Status</span>${seg("status", STATUS, g.status || "bought")}</div>
     <div class="grid2">
       <label class="field"><span>Year</span><input name="year" type="number" min="1990" max="2200" required value="${year}"></label>
@@ -349,6 +360,201 @@ async function giftForm(g) {
   }, editing ? async () => {
     if (!confirm(`Delete "${g.item}"?`)) return false;
     await api("/gifts/" + g.id, { method: "DELETE" });
+    return true;
+  } : null);
+}
+
+/* ---------- secret santa ---------- */
+const DRAWERS = [["caesar_drew", "Caesar"], ["sarah_drew", "Sarah"]];
+let santaData = null;
+
+async function renderSanta(year) {
+  const data = await api("/exchanges?year=" + year);
+  santaData = data;
+  if (!state.people.length) await loadPeople();
+  const q = (o) => "?" + new URLSearchParams({ tab: "santa", y: year, ...o }).toString();
+  let html = `
+  <h1 class="sr-only">Secret Santa ${year}</h1>
+  <div class="page-head year-head">
+    <div class="year-switch">
+      <a class="icon-btn" href="${q({ y: year - 1 })}" aria-label="Previous year" style="display:grid;place-items:center;text-decoration:none">&#8249;</a>
+      <div class="year">${year}</div>
+      <a class="icon-btn" href="${q({ y: year + 1 })}" aria-label="Next year" style="display:grid;place-items:center;text-decoration:none">&#8250;</a>
+    </div>
+    ${year !== THIS_YEAR ? `<a class="btn ghost sm" href="${q({ y: THIS_YEAR })}">Back to ${THIS_YEAR}</a>` : ""}
+    <button class="btn primary add-top" type="button" data-act="new-ex">+ New Secret Santa</button>
+  </div>`;
+  if (!data.exchanges.length) {
+    html += `<div class="empty"><div class="icon">🎅</div><h3>No Secret Santa for ${year}</h3>
+      <p>Add the group, who is in it and who you drew. Gifts you buy for people in it can still be direct gifts.</p>
+      <button class="btn primary" type="button" data-act="new-ex">+ New Secret Santa</button></div>`;
+  }
+  for (const ex of data.exchanges) html += exchangeHtml(ex);
+  if (data.years.length) html += `<p style="color:var(--muted);font-size:14px">Years with a Secret Santa: ${data.years.map((y) => y === year ? `<strong>${y}</strong>` : `<a href="${q({ y })}">${y}</a>`).join(", ")}</p>`;
+  $("#view").innerHTML = html;
+  $("#view").onclick = (e) => santaClick(e, year);
+  $("#view").onchange = (e) => santaChange(e);
+}
+
+function wishHtml(ex, m, w) {
+  const label = isUrl(w.link) ? `<a href="${esc(w.link)}" target="_blank" rel="noopener noreferrer">${esc(w.item)}</a>` : esc(w.item);
+  return `<li class="wish"><span class="wish-item">${label}${w.price != null ? ` <span class="meta">${money(w.price)}</span>` : ""}${w.notes ? `<div class="meta">${esc(w.notes)}</div>` : ""}</span>
+    <span class="wish-act"><button class="btn sm" type="button" data-act="buy-wish" data-ex="${ex.id}" data-m="${m.id}" data-w="${w.id}">Gift this</button>
+    <button class="btn ghost sm" type="button" data-act="edit-wish" data-ex="${ex.id}" data-m="${m.id}" data-w="${w.id}">Edit</button></span></li>`;
+}
+
+function giftChips(gs) {
+  return gs.map((g) => `<button type="button" class="gift" data-act="edit-gift" data-g="${g.id}">
+    <span class="item">${esc(g.item)}</span><span class="pill ${g.status}">${STATUS[g.status]}</span>
+    <span class="meta">${money(g.price)}</span></button>`).join("");
+}
+
+function exchangeHtml(ex) {
+  const byId = Object.fromEntries(ex.members.map((m) => [m.id, m]));
+  const drawnBy = {};
+  DRAWERS.forEach(([k, who]) => { if (ex[k]) drawnBy[ex[k]] = who; });
+  const facts = [ex.exchange_date && "Exchange " + fmtDate(ex.exchange_date), ex.budget != null && "Budget " + money(ex.budget),
+    ex.members.length + " people", ex.occasion !== "Christmas" && esc(ex.occasion)].filter(Boolean).join(" · ");
+  let html = `<section class="section santa-ex">
+    <div class="person-head"><div><h2 class="ex-name">🎅 ${esc(ex.name)}</h2><div class="sub">${facts}</div></div>
+      <div class="actions">${isUrl(ex.link) ? `<a class="btn ghost" href="${esc(ex.link)}" target="_blank" rel="noopener noreferrer">Open group site</a>` : ""}
+      <button class="btn" type="button" data-act="edit-ex" data-ex="${ex.id}">Edit</button></div></div>
+    ${ex.notes ? `<div class="notes">${esc(ex.notes)}</div>` : ""}
+    <div class="draws">`;
+  for (const [k, who] of DRAWERS) {
+    const m = byId[ex[k]];
+    if (!m) {
+      html += `<div class="draw-card empty-draw"><div class="k">${who} drew</div><div class="draw-name muted">Not set</div>
+        <button class="btn sm" type="button" data-act="edit-ex" data-ex="${ex.id}">Set who ${who} drew</button></div>`;
+      continue;
+    }
+    const bought = m.santa_gifts.filter((g) => g.status !== "idea");
+    const spent = bought.reduce((s, g) => s + (g.price || 0), 0);
+    const pct = ex.budget ? Math.min(100, Math.round((spent / ex.budget) * 100)) : 0;
+    const pill = bought.length ? `<span class="pill given">Covered</span>` : m.santa_gifts.length ? `<span class="pill idea">Ideas only</span>` : `<span class="pill need">Needs a gift</span>`;
+    html += `<div class="draw-card"><div class="k">${who} drew</div>
+      <div class="draw-name">${esc(m.name)} ${pill}</div>
+      ${ex.budget != null ? `<div class="meta">${money(spent)} of ${money(ex.budget)} spent</div><div class="progress"><span style="width:${pct}%"></span></div>` : ""}
+      ${m.santa_gifts.length ? `<div class="gift-list" style="margin-top:10px">${giftChips(m.santa_gifts)}</div>` : ""}
+      <div style="margin-top:10px"><button class="btn primary sm" type="button" data-act="santa-gift" data-ex="${ex.id}" data-m="${m.id}">+ Log Secret Santa gift</button></div>
+      ${m.wishes.length ? `<div class="wish-head">${esc(m.name)}'s wish list</div><ul class="wishes">${m.wishes.map((w) => wishHtml(ex, m, w)).join("")}</ul>`
+        : `<p class="meta" style="margin:10px 0 0">No wish list saved for ${esc(m.name)}.</p>`}
+    </div>`;
+  }
+  html += `</div>
+    <table class="table st"><thead><tr><th>Person</th><th>On our list</th><th>Our direct gift</th><th>Wish list</th></tr></thead><tbody>`;
+  const peopleOpts = (sel) => `<option value="">Not on our list</option>${SIDE_ORDER.map((s) => {
+      const ps = state.people.filter((p) => p.side === s);
+      return ps.length ? `<optgroup label="${SIDES[s]}">${ps.map((p) => `<option value="${p.id}" ${p.id === sel ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</optgroup>` : "";
+    }).join("")}<option value="new">+ Add ${""}to People</option>`;
+  for (const m of ex.members) {
+    const drew = drawnBy[m.id];
+    html += `<tr><td class="person-cell"><div class="name">${esc(m.name)}</div>${drew ? `<div class="sub">${drew}'s Secret Santa pick</div>` : ""}</td>
+      <td data-label="On our list"><select class="select sm-select" data-act="link" data-m="${m.id}" aria-label="Link ${esc(m.name)} to a person">${peopleOpts(m.person_id)}</select></td>
+      <td data-label="Direct gift">${m.direct_gifts.length ? `<div class="gift-list">${giftChips(m.direct_gifts)}</div>` : `<span class="meta">None</span>`}
+        <div><button class="btn ghost sm" type="button" data-act="direct-gift" data-ex="${ex.id}" data-m="${m.id}">+ Direct gift</button></div></td>
+      <td data-label="Wish list">${m.wishes.length ? `<details><summary>${m.wishes.length} item${m.wishes.length === 1 ? "" : "s"}</summary><ul class="wishes">${m.wishes.map((w) => wishHtml(ex, m, w)).join("")}</ul></details>` : `<span class="meta">None</span>`}
+        <div><button class="btn ghost sm" type="button" data-act="add-wish" data-ex="${ex.id}" data-m="${m.id}">+ Add wish</button></div></td></tr>`;
+  }
+  html += `</tbody></table></section>`;
+  return html;
+}
+
+function findEx(id) { return santaData.exchanges.find((x) => x.id === Number(id)); }
+function findMember(ex, mid) { return ex.members.find((m) => m.id === Number(mid)); }
+
+// make sure a member is linked to a person before logging a gift for them
+async function ensurePerson(m) {
+  if (m.person_id) return m.person_id;
+  const r = await api("/exchange-members/" + m.id, { method: "PUT", body: { create: true, side: "caesar" } });
+  await loadPeople();
+  toast(`${m.name} added to People`);
+  return r.person_id;
+}
+
+async function santaClick(e, year) {
+  const b = e.target.closest("[data-act]");
+  if (!b || b.tagName === "SELECT") return;
+  const act = b.dataset.act;
+  const ex = b.dataset.ex ? findEx(b.dataset.ex) : null;
+  const m = ex && b.dataset.m ? findMember(ex, b.dataset.m) : null;
+  try {
+    if (act === "new-ex") return exchangeForm({ year, occasion: "Christmas", members: [] });
+    if (act === "edit-ex") return exchangeForm(ex);
+    if (act === "edit-gift") {
+      const g = santaData.exchanges.flatMap((x) => x.members.flatMap((mm) => [...mm.santa_gifts, ...mm.direct_gifts])).find((x) => x.id === Number(b.dataset.g));
+      return giftForm(g);
+    }
+    if (act === "add-wish") return wishForm({ member_id: m.id }, m);
+    if (act === "edit-wish") return wishForm(m.wishes.find((w) => w.id === Number(b.dataset.w)), m);
+    if (act === "santa-gift" || act === "direct-gift" || act === "buy-wish") {
+      const w = act === "buy-wish" ? m.wishes.find((x) => x.id === Number(b.dataset.w)) : null;
+      const isSanta = act === "santa-gift" || (act === "buy-wish" && DRAWERS.some(([k]) => ex[k] === m.id));
+      const pid = await ensurePerson(m);
+      return giftForm({ person_id: pid, year: ex.year, occasion: ex.occasion, exchange_id: isSanta ? ex.id : null,
+        item: w ? w.item : "", store: w ? w.link : "", price: w ? w.price : null, notes: w ? w.notes : "", status: "bought" });
+    }
+  } catch (err) { if (err.message !== "login") toast(err.message); }
+}
+
+async function santaChange(e) {
+  const sel = e.target.closest("select[data-act=link]");
+  if (!sel) return;
+  const body = sel.value === "new" ? { create: true, side: "caesar" } : { person_id: sel.value || null };
+  try {
+    await api("/exchange-members/" + sel.dataset.m, { method: "PUT", body });
+    if (sel.value === "new") { await loadPeople(); toast("Added to People"); } else toast("Saved");
+    render();
+  } catch (err) { if (err.message !== "login") toast(err.message); }
+}
+
+function exchangeForm(ex) {
+  const editing = !!ex.id;
+  const names = (ex.members || []).map((m) => m.name);
+  const drewName = (k) => { const m = (ex.members || []).find((mm) => mm.id === ex[k]); return m ? m.name : ""; };
+  openSheet(editing ? "Edit Secret Santa" : "New Secret Santa", `
+    <label class="field"><span>Name</span><input name="name" required maxlength="120" value="${esc(ex.name)}" placeholder="Dad's side Secret Santa" autocomplete="off"></label>
+    <div class="grid2">
+      <label class="field"><span>Year</span><input name="year" type="number" min="1990" max="2200" required value="${ex.year}"></label>
+      <label class="field"><span>Occasion</span><input name="occasion" list="occList2" maxlength="60" value="${esc(ex.occasion || "Christmas")}"></label>
+    </div>
+    <datalist id="occList2">${occOptions().map((o) => `<option value="${esc(o)}">`).join("")}</datalist>
+    <div class="grid2">
+      <label class="field"><span>Exchange date</span><input name="exchange_date" type="date" value="${esc(ex.exchange_date)}"></label>
+      <label class="field"><span>Budget</span><input name="budget" type="number" inputmode="decimal" step="0.01" min="0" value="${ex.budget ?? ""}" placeholder="100.00"></label>
+    </div>
+    <label class="field"><span>Who is in it (one name per line)</span><textarea name="members" rows="8" placeholder="Ashley&#10;Chris&#10;Kaitlyn">${esc(names.join("\n"))}</textarea></label>
+    <datalist id="memberList">${names.map((n) => `<option value="${esc(n)}">`).join("")}</datalist>
+    <div class="grid2">
+      <label class="field"><span>Caesar drew</span><input name="caesar_drew" list="memberList" maxlength="120" value="${esc(drewName("caesar_drew"))}" autocomplete="off"></label>
+      <label class="field"><span>Sarah drew</span><input name="sarah_drew" list="memberList" maxlength="120" value="${esc(drewName("sarah_drew"))}" autocomplete="off"></label>
+    </div>
+    <label class="field"><span>Group site link (Drawnames, Elfster...)</span><input name="link" maxlength="500" value="${esc(ex.link)}" placeholder="https://..."></label>
+    <label class="field"><span>Notes</span><textarea name="notes" maxlength="2000">${esc(ex.notes)}</textarea></label>
+  `, async (d) => {
+    if (editing) { await api("/exchanges/" + ex.id, { method: "PUT", body: d }); toast("Saved"); }
+    else { await api("/exchanges", { method: "POST", body: d }); toast("Secret Santa added"); }
+  }, editing ? async () => {
+    if (!confirm(`Delete "${ex.name}" with its members and wish lists? Gifts you logged stay, as direct gifts.`)) return false;
+    await api("/exchanges/" + ex.id, { method: "DELETE" });
+    return true;
+  } : null);
+}
+
+function wishForm(w, m) {
+  const editing = !!w.id;
+  openSheet(editing ? `Edit wish for ${m.name}` : `Add wish for ${m.name}`, `
+    <label class="field"><span>Item</span><input name="item" required maxlength="300" value="${esc(w.item)}" autocomplete="off"></label>
+    <label class="field"><span>Link</span><input name="link" maxlength="500" value="${esc(w.link)}" placeholder="https://..."></label>
+    <label class="field"><span>Price</span><input name="price" type="number" inputmode="decimal" step="0.01" min="0" value="${w.price ?? ""}" placeholder="0.00"></label>
+    <label class="field"><span>Notes</span><textarea name="notes" maxlength="1000" placeholder="Size, color...">${esc(w.notes)}</textarea></label>
+  `, async (d) => {
+    if (editing) await api("/wishes/" + w.id, { method: "PUT", body: d });
+    else await api("/wishes", { method: "POST", body: { ...d, member_id: m.id } });
+    toast("Saved");
+  }, editing ? async () => {
+    if (!confirm(`Remove "${w.item}" from ${m.name}'s wish list?`)) return false;
+    await api("/wishes/" + w.id, { method: "DELETE" });
     return true;
   } : null);
 }

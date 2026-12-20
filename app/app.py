@@ -57,6 +57,37 @@ CREATE TABLE IF NOT EXISTS skips (
   occasion TEXT NOT NULL,
   PRIMARY KEY (person_id, year, occasion)
 );
+CREATE TABLE IF NOT EXISTS exchanges (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  year INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  occasion TEXT NOT NULL DEFAULT 'Christmas',
+  budget REAL,
+  exchange_date TEXT NOT NULL DEFAULT '',
+  link TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  caesar_drew INTEGER,
+  sarah_drew INTEGER,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS exchanges_year ON exchanges(year);
+CREATE TABLE IF NOT EXISTS exchange_members (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  exchange_id INTEGER NOT NULL REFERENCES exchanges(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  person_id INTEGER REFERENCES people(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS members_exchange ON exchange_members(exchange_id);
+CREATE TABLE IF NOT EXISTS wishes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  member_id INTEGER NOT NULL REFERENCES exchange_members(id) ON DELETE CASCADE,
+  item TEXT NOT NULL,
+  link TEXT NOT NULL DEFAULT '',
+  price REAL,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS wishes_member ON wishes(member_id);
 """
 
 
@@ -72,6 +103,9 @@ def init_db():
     with db() as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(gifts)")}
+        if "exchange_id" not in cols:
+            conn.execute("ALTER TABLE gifts ADD COLUMN exchange_id INTEGER REFERENCES exchanges(id) ON DELETE SET NULL")
 
 
 def rows(cur):
@@ -108,6 +142,24 @@ def clean_person(data):
     }
 
 
+def parse_price(price):
+    if price in ("", None):
+        return None
+    try:
+        return round(float(price), 2)
+    except (TypeError, ValueError):
+        raise ValueError("Price must be a number")
+
+
+def opt_int(v):
+    if v in ("", None, 0, "0"):
+        return None
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise ValueError("Bad id")
+
+
 def clean_gift(data):
     item = (data.get("item") or "").strip()
     if not item:
@@ -122,14 +174,7 @@ def clean_gift(data):
     status = data.get("status") or "bought"
     if status not in STATUSES:
         raise ValueError("Bad status")
-    price = data.get("price")
-    if price in ("", None):
-        price = None
-    else:
-        try:
-            price = round(float(price), 2)
-        except ValueError:
-            raise ValueError("Price must be a number")
+    price = parse_price(data.get("price"))
     return {
         "person_id": person_id,
         "year": year,
@@ -140,7 +185,14 @@ def clean_gift(data):
         "store": (data.get("store") or "").strip()[:300],
         "status": status,
         "notes": (data.get("notes") or "").strip()[:2000],
+        "exchange_id": opt_int(data.get("exchange_id")),
     }
+
+
+def check_exchange(conn, g):
+    if g["exchange_id"] and not conn.execute(
+            "SELECT 1 FROM exchanges WHERE id = ?", (g["exchange_id"],)).fetchone():
+        raise ValueError("Unknown Secret Santa")
 
 
 # ---------- auth ----------
@@ -257,8 +309,13 @@ async def year_view(year):
         occasions = [r[0] for r in conn.execute(
             "SELECT DISTINCT occasion FROM gifts ORDER BY occasion")]
         years = [r[0] for r in conn.execute("SELECT DISTINCT year FROM gifts ORDER BY year")]
+        exchanges = rows(conn.execute(
+            "SELECT id, name, occasion FROM exchanges WHERE year = ? ORDER BY id", (year,)))
+        santa = rows(conn.execute(
+            "SELECT m.person_id, m.exchange_id, e.occasion FROM exchange_members m "
+            "JOIN exchanges e ON e.id = m.exchange_id WHERE e.year = ? AND m.person_id IS NOT NULL", (year,)))
     return jsonify(year=year, people=people, gifts=gifts, skips=skips,
-                   occasions=occasions, years=years)
+                   occasions=occasions, years=years, exchanges=exchanges, santa=santa)
 
 
 @app.post("/api/gifts")
@@ -271,9 +328,13 @@ async def create_gift():
     with db() as conn:
         if not conn.execute("SELECT 1 FROM people WHERE id = ?", (g["person_id"],)).fetchone():
             return bad("Unknown person")
+        try:
+            check_exchange(conn, g)
+        except ValueError as e:
+            return bad(str(e))
         cur = conn.execute(
-            "INSERT INTO gifts (person_id, year, occasion, item, gift_date, price, store, status, notes) "
-            "VALUES (:person_id, :year, :occasion, :item, :gift_date, :price, :store, :status, :notes)", g)
+            "INSERT INTO gifts (person_id, year, occasion, item, gift_date, price, store, status, notes, exchange_id) "
+            "VALUES (:person_id, :year, :occasion, :item, :gift_date, :price, :store, :status, :notes, :exchange_id)", g)
         g["id"] = cur.lastrowid
         conn.execute("DELETE FROM skips WHERE person_id=? AND year=? AND occasion=?",
                      (g["person_id"], g["year"], g["occasion"]))
@@ -289,9 +350,14 @@ async def update_gift(gid):
         return bad(str(e))
     g["id"] = gid
     with db() as conn:
+        try:
+            check_exchange(conn, g)
+        except ValueError as e:
+            return bad(str(e))
         cur = conn.execute(
             "UPDATE gifts SET person_id=:person_id, year=:year, occasion=:occasion, item=:item, "
-            "gift_date=:gift_date, price=:price, store=:store, status=:status, notes=:notes WHERE id=:id", g)
+            "gift_date=:gift_date, price=:price, store=:store, status=:status, notes=:notes, "
+            "exchange_id=:exchange_id WHERE id=:id", g)
         if not cur.rowcount:
             return bad("Not found", 404)
     return jsonify(g)
@@ -333,10 +399,233 @@ async def export():
             "people": rows(conn.execute("SELECT * FROM people")),
             "gifts": rows(conn.execute("SELECT * FROM gifts")),
             "skips": rows(conn.execute("SELECT * FROM skips")),
+            "exchanges": rows(conn.execute("SELECT * FROM exchanges")),
+            "exchange_members": rows(conn.execute("SELECT * FROM exchange_members")),
+            "wishes": rows(conn.execute("SELECT * FROM wishes")),
         }
     resp = jsonify(data)
     resp.headers["Content-Disposition"] = f'attachment; filename="gift-list-{date.today()}.json"'
     return resp
+
+
+# ---------- secret santa ----------
+
+def match_person(conn, name):
+    """Link a member name to a person: exact name, else a unique first-name match."""
+    hit = conn.execute("SELECT id FROM people WHERE name = ? COLLATE NOCASE", (name,)).fetchall()
+    if len(hit) == 1:
+        return hit[0][0]
+    hit = [r[0] for r in conn.execute("SELECT id, name FROM people").fetchall()
+           if r[1].split()[0].lower() == name.split()[0].lower()]
+    return hit[0] if len(hit) == 1 else None
+
+
+def exchange_payload(conn, ex):
+    ex = dict(ex)
+    ex["members"] = rows(conn.execute(
+        "SELECT m.*, p.name AS person_name, p.side AS person_side FROM exchange_members m "
+        "LEFT JOIN people p ON p.id = m.person_id WHERE m.exchange_id = ? ORDER BY m.name COLLATE NOCASE",
+        (ex["id"],)))
+    ids = [m["id"] for m in ex["members"]]
+    wishes = rows(conn.execute(
+        f"SELECT * FROM wishes WHERE member_id IN ({','.join('?' * len(ids))}) ORDER BY id", ids)) if ids else []
+    for m in ex["members"]:
+        m["wishes"] = [w for w in wishes if w["member_id"] == m["id"]]
+    pids = [m["person_id"] for m in ex["members"] if m["person_id"]]
+    gifts = rows(conn.execute(
+        f"SELECT * FROM gifts WHERE year = ? AND occasion = ? AND person_id IN ({','.join('?' * len(pids))}) "
+        "ORDER BY id", [ex["year"], ex["occasion"], *pids])) if pids else []
+    for m in ex["members"]:
+        mine = [g for g in gifts if g["person_id"] == m["person_id"]]
+        m["santa_gifts"] = [g for g in mine if g["exchange_id"] == ex["id"]]
+        m["direct_gifts"] = [g for g in mine if not g["exchange_id"]]
+    return ex
+
+
+def clean_exchange(data):
+    name = (data.get("name") or "").strip()
+    if not name:
+        raise ValueError("Name is required")
+    try:
+        year = int(data.get("year"))
+    except (TypeError, ValueError):
+        raise ValueError("Year is required")
+    members = data.get("members") or []
+    if isinstance(members, str):
+        members = members.splitlines()
+    seen, clean = set(), []
+    for m in members:
+        m = (m or "").strip()[:120]
+        if m and m.lower() not in seen:
+            seen.add(m.lower())
+            clean.append(m)
+    return {
+        "year": year,
+        "name": name[:120],
+        "occasion": (data.get("occasion") or "Christmas").strip()[:60] or "Christmas",
+        "budget": parse_price(data.get("budget")),
+        "exchange_date": (data.get("exchange_date") or "").strip()[:10],
+        "link": (data.get("link") or "").strip()[:500],
+        "notes": (data.get("notes") or "").strip()[:2000],
+        "members": clean,
+        "caesar_drew": (data.get("caesar_drew") or "").strip().lower(),
+        "sarah_drew": (data.get("sarah_drew") or "").strip().lower(),
+    }
+
+
+def save_exchange(conn, eid, ex):
+    existing = {r["name"].lower(): r["id"] for r in conn.execute(
+        "SELECT id, name FROM exchange_members WHERE exchange_id = ?", (eid,)).fetchall()}
+    keep = {}
+    for name in ex["members"]:
+        mid = existing.get(name.lower())
+        if mid:
+            conn.execute("UPDATE exchange_members SET name = ? WHERE id = ?", (name, mid))
+        else:
+            mid = conn.execute("INSERT INTO exchange_members (exchange_id, name, person_id) VALUES (?, ?, ?)",
+                               (eid, name, match_person(conn, name))).lastrowid
+        keep[name.lower()] = mid
+    gone = [mid for n, mid in existing.items() if n not in keep]
+    if gone:
+        conn.execute(f"DELETE FROM exchange_members WHERE id IN ({','.join('?' * len(gone))})", gone)
+    for who in ("caesar_drew", "sarah_drew"):
+        if ex[who] and ex[who] not in keep:
+            raise ValueError(f"{ex[who].title()} is not in the member list")
+    conn.execute(
+        "UPDATE exchanges SET year=?, name=?, occasion=?, budget=?, exchange_date=?, link=?, notes=?, "
+        "caesar_drew=?, sarah_drew=? WHERE id=?",
+        (ex["year"], ex["name"], ex["occasion"], ex["budget"], ex["exchange_date"], ex["link"], ex["notes"],
+         keep.get(ex["caesar_drew"]), keep.get(ex["sarah_drew"]), eid))
+
+
+@app.get("/api/exchanges")
+@login_required
+async def list_exchanges():
+    try:
+        year = int(request.args.get("year") or date.today().year)
+    except ValueError:
+        return bad("Bad year")
+    with db() as conn:
+        exs = conn.execute("SELECT * FROM exchanges WHERE year = ? ORDER BY id", (year,)).fetchall()
+        years = [r[0] for r in conn.execute("SELECT DISTINCT year FROM exchanges ORDER BY year")]
+        return jsonify(year=year, years=years, exchanges=[exchange_payload(conn, e) for e in exs])
+
+
+@app.post("/api/exchanges")
+@login_required
+async def create_exchange():
+    try:
+        ex = clean_exchange(await request.get_json() or {})
+        with db() as conn:
+            eid = conn.execute("INSERT INTO exchanges (year, name) VALUES (?, ?)", (ex["year"], ex["name"])).lastrowid
+            save_exchange(conn, eid, ex)
+    except ValueError as e:
+        return bad(str(e))
+    return jsonify(id=eid), 201
+
+
+@app.put("/api/exchanges/<int:eid>")
+@login_required
+async def update_exchange(eid):
+    try:
+        ex = clean_exchange(await request.get_json() or {})
+        with db() as conn:
+            if not conn.execute("SELECT 1 FROM exchanges WHERE id = ?", (eid,)).fetchone():
+                return bad("Not found", 404)
+            save_exchange(conn, eid, ex)
+    except ValueError as e:
+        return bad(str(e))
+    return jsonify(id=eid)
+
+
+@app.delete("/api/exchanges/<int:eid>")
+@login_required
+async def delete_exchange(eid):
+    with db() as conn:
+        conn.execute("UPDATE gifts SET exchange_id = NULL WHERE exchange_id = ?", (eid,))
+        conn.execute("DELETE FROM exchanges WHERE id = ?", (eid,))
+    return jsonify(ok=True)
+
+
+@app.put("/api/exchange-members/<int:mid>")
+@login_required
+async def link_member(mid):
+    """Link a member to a person: {"person_id": N}, {"create": true, "side": "caesar"} or {"person_id": null}."""
+    data = await request.get_json() or {}
+    with db() as conn:
+        m = conn.execute("SELECT * FROM exchange_members WHERE id = ?", (mid,)).fetchone()
+        if not m:
+            return bad("Not found", 404)
+        if data.get("create"):
+            side = data.get("side") or "caesar"
+            if side not in SIDES:
+                return bad("Bad side")
+            ex = conn.execute("SELECT name FROM exchanges WHERE id = ?", (m["exchange_id"],)).fetchone()
+            pid = conn.execute(
+                "INSERT INTO people (name, side, notes, active) VALUES (?, ?, ?, 0)",
+                (m["name"], side, f"Added from {ex['name']}")).lastrowid
+        else:
+            try:
+                pid = opt_int(data.get("person_id"))
+            except ValueError as e:
+                return bad(str(e))
+            if pid and not conn.execute("SELECT 1 FROM people WHERE id = ?", (pid,)).fetchone():
+                return bad("Unknown person")
+        conn.execute("UPDATE exchange_members SET person_id = ? WHERE id = ?", (pid, mid))
+    return jsonify(id=mid, person_id=pid)
+
+
+def clean_wish(data):
+    item = (data.get("item") or "").strip()
+    if not item:
+        raise ValueError("Item is required")
+    return {
+        "item": item[:300],
+        "link": (data.get("link") or "").strip()[:500],
+        "price": parse_price(data.get("price")),
+        "notes": (data.get("notes") or "").strip()[:1000],
+    }
+
+
+@app.post("/api/wishes")
+@login_required
+async def create_wish():
+    data = await request.get_json() or {}
+    try:
+        w = clean_wish(data)
+        w["member_id"] = int(data.get("member_id"))
+    except (TypeError, ValueError) as e:
+        return bad(str(e) if isinstance(e, ValueError) and str(e) else "member_id required")
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM exchange_members WHERE id = ?", (w["member_id"],)).fetchone():
+            return bad("Unknown member")
+        w["id"] = conn.execute(
+            "INSERT INTO wishes (member_id, item, link, price, notes) VALUES (:member_id, :item, :link, :price, :notes)",
+            w).lastrowid
+    return jsonify(w), 201
+
+
+@app.put("/api/wishes/<int:wid>")
+@login_required
+async def update_wish(wid):
+    try:
+        w = clean_wish(await request.get_json() or {})
+    except ValueError as e:
+        return bad(str(e))
+    w["id"] = wid
+    with db() as conn:
+        if not conn.execute("UPDATE wishes SET item=:item, link=:link, price=:price, notes=:notes WHERE id=:id",
+                            w).rowcount:
+            return bad("Not found", 404)
+    return jsonify(w)
+
+
+@app.delete("/api/wishes/<int:wid>")
+@login_required
+async def delete_wish(wid):
+    with db() as conn:
+        conn.execute("DELETE FROM wishes WHERE id = ?", (wid,))
+    return jsonify(ok=True)
 
 
 # ---------- misc ----------

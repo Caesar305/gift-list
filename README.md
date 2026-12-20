@@ -6,6 +6,7 @@ Live at https://gifts.knackai.net.
 - `app/app.py`: Quart API + static file server, SQLite at `$DB_PATH` (named volume `giftdata`).
 - `app/static/`: plain HTML/CSS/JS, no build step.
 - Login: one shared password (`APP_PASSWORD`), signed cookie for 180 days.
+- Secret Santa tab: one group per year (members, budget, who Caesar and Sarah drew, wish lists). A gift is either a direct gift or a Secret Santa gift, so people in the group can still get direct gifts.
 - Backup: People tab > Export backup (JSON of every table).
 
 ## Run locally
