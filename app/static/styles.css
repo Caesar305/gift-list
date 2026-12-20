@@ -267,3 +267,23 @@ tr.skipped td{color:#5b6b80}
 .table.st details summary{min-height:28px}
 .tabs a{white-space:nowrap}
 @media (max-width:760px){.tabs{gap:0}.tabs a{padding:0 8px;font-size:14px}.topbar #logoutBtn{padding:0 6px;font-size:13px}}
+
+/* 1.4 secret santa inside By year */
+.side-dot.santa{background:#b91c1c}
+.santa-sec .section-head{align-items:center;flex-wrap:wrap}
+.santa-sec .sec-actions{margin-left:auto;display:flex;gap:4px}
+.muted-name{color:var(--muted)}
+details.wl{margin-top:8px}
+details.wl summary,details.rest summary{cursor:pointer;font-weight:600;font-size:14px;color:var(--ink-2);min-height:30px;display:flex;align-items:center}
+details.wl .wishes{margin:2px 0 4px;padding-left:0}
+details.wl>.btn.ghost.sm,.rest-m>.btn.ghost.sm,.c-gifts>div>.btn.ghost.sm{margin-left:-12px}
+tr.rest-row td{background:#fbfcfd}
+.rest-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px 24px;margin-top:8px}
+.rest-m{border-top:1px solid var(--line);padding-top:8px}
+.rest-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rest-head .sm-select{min-height:32px;font-size:13px;padding-right:30px}
+@media (max-width:760px){
+  .santa-sec .sec-actions{margin-left:0}
+  .rest-list{grid-template-columns:1fr}
+  .table.yt tr.rest-row{display:block;padding:10px 12px}
+}
